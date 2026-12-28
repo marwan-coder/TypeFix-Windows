@@ -6,14 +6,15 @@
 ;   - Add / Edit / Delete buttons in the Key Mappings tab
 
 #Requires AutoHotkey v2.0
-#SingleInstance Force
+#SingleInstance Off   ; single-instance is handled by EnsureSingleInstance() below
 Persistent
 
 ; ================== Defaults ==================
 global AppName := "Keyboard Remapper"
-global BuildTag := "1.7-log1"   ; shown in the log so you can confirm which build is running
+global BuildTag := "1.7-log2"   ; shown in the log so you can confirm which build is running
 OnError(LogError)
 Log("===== START build " BuildTag " =====")
+EnsureSingleInstance()   ; exits silently if another copy is already running
 Log("A_ScriptFullPath=" A_ScriptFullPath " | A_IsCompiled=" A_IsCompiled " | A_IsAdmin=" A_IsAdmin " | AHK=" A_AhkVersion)
 global DataDir := PickDataDir()
 Log("DataDir=" DataDir)
@@ -42,10 +43,45 @@ LoadMappings()
 Log("Mappings loaded: " Entries.Length " entries")
 CheckAdminOnStartup()
 SetupTrayMenu()
+ExtractIcons()
 SetTrayIcon()
 RegisterHotkey()
 
 return
+
+; ================== Single instance ==================
+
+; Works even when two copies are installed in different folders (a named mutex,
+; not the script path). If another copy is running, this one exits silently.
+; A copy relaunched by the "run as administrator" code is started with /restart
+; and waits a few seconds for the old copy to finish closing.
+EnsureSingleInstance() {
+    static hMutex := 0   ; static: the handle stays open for the life of the process
+    isRestart := false
+    for a in A_Args
+        if (a = "/restart")
+            isRestart := true
+    deadline := A_TickCount + (isRestart ? 8000 : 0)
+
+    Loop {
+        hMutex := DllCall("CreateMutex", "Ptr", 0, "Int", 1
+            , "Str", "Local\KeyboardRemapper_TypeFix_SingleInstance", "Ptr")
+        err := A_LastError
+        ; 183 = already exists; 5 = exists but owned by a differently-elevated copy
+        if (hMutex && err != 183 && err != 5)
+            return   ; we are the first copy
+
+        if hMutex
+            DllCall("CloseHandle", "Ptr", hMutex)
+        hMutex := 0
+
+        if (A_TickCount >= deadline) {
+            Log("Another instance is already running (error " err "). Exiting silently.")
+            ExitApp()
+        }
+        Sleep(200)
+    }
+}
 
 ; ================== Data folder ==================
 
@@ -262,7 +298,7 @@ CheckAdminOnStartup() {
     global RunAsAdminSetting
     if (RunAsAdminSetting && !A_IsAdmin) {
         try {
-            Run("*RunAs `"" A_ScriptFullPath "`"")
+            Run("*RunAs `"" A_ScriptFullPath "`" /restart")
             ExitApp()
         }
     }
@@ -282,18 +318,32 @@ SetupTrayMenu() {
     A_TrayMenu.Add("Exit", (*) => ExitApp())
 }
 
-SetTrayIcon() {
-    global IsPaused
-    iconFile := IsPaused ? A_ScriptDir "\paused.ico" : A_ScriptDir "\active.ico"
+; Both icons are packed inside the exe when you compile (FileInstall needs
+; active.ico and paused.ico next to the .ahk at that moment) and are copied
+; into the settings folder at startup, because the tray needs a real file.
+ExtractIcons() {
+    global DataDir
+    try FileInstall("active.ico", DataDir "\active.ico", 1)
+    try FileInstall("paused.ico", DataDir "\paused.ico", 1)
+}
 
-    if FileExist(iconFile)
-        TraySetIcon(iconFile)
-    else {
-        if (IsPaused)
-            TraySetIcon("Shell32.dll", 100)
-        else
-            TraySetIcon("Shell32.dll", 14)
+SetTrayIcon() {
+    global IsPaused, DataDir
+    name := IsPaused ? "paused.ico" : "active.ico"
+
+    ; 1) extracted copy  2) loose file beside the script/exe  3) fallbacks
+    for dir in [DataDir, A_ScriptDir] {
+        if FileExist(dir "\" name) {
+            try {
+                TraySetIcon(dir "\" name)
+                return
+            }
+        }
     }
+    if (IsPaused)
+        TraySetIcon("Shell32.dll", 100)
+    else
+        TraySetIcon()   ; icon built into the exe
 }
 
 RegisterHotkey() {
@@ -425,7 +475,7 @@ ShowSettingsGUI(*) {
 
         if (NewAdminSetting && !A_IsAdmin) {
             try {
-                Run("*RunAs `"" A_ScriptFullPath "`"")
+                Run("*RunAs `"" A_ScriptFullPath "`" /restart")
                 ExitApp()
             }
         }
@@ -523,7 +573,7 @@ RunAsAdmin(*) {
         if A_IsAdmin
             return
 
-        Run("*RunAs `"" A_ScriptFullPath "`"")
+        Run("*RunAs `"" A_ScriptFullPath "`" /restart")
         ExitApp()
     }
 }
